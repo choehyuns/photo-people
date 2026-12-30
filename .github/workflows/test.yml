@@ -14,11 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, python: env/bin/python }
-          - { os: windows-latest, python: 'env\Scripts\python.exe' }
+        # 깃허브의 맥은 붐벼서 배정받지 못할 때가 많다. 올릴 때는 윈도우만, 직접 실행(Run workflow)하면 맥까지 시험한다
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["windows-latest", "macos-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      PY: ${{ matrix.os == 'windows-latest' && 'env\Scripts\python.exe' || 'env/bin/python' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,10 +29,10 @@ jobs:
       - run: uv venv --python 3.12 env
       - run: uv pip install --python env -r requirements.txt scikit-image
       - name: 묶기와 저장
-        run: ${{ matrix.python }} -B tests/test_tool.py
+        run: ${{ env.PY }} -B tests/test_tool.py
       - name: 전달
-        run: ${{ matrix.python }} -B tests/test_deliver.py
+        run: ${{ env.PY }} -B tests/test_deliver.py
       - name: 모델 받기
-        run: ${{ matrix.python }} -B setup.py
+        run: ${{ env.PY }} -B setup.py
       - name: 폴더 열기부터 복사까지
-        run: ${{ matrix.python }} -B tests/smoke.py
+        run: ${{ env.PY }} -B tests/smoke.py
