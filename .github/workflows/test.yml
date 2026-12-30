@@ -1,0 +1,29 @@
+name: 시험
+
+on:
+  push:
+    paths: ["**.py", "**.html", "**.json", "requirements.txt", ".github/workflows/test.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    if: ${{ !github.event.repository.private }}   # 비공개 저장소에서는 사용 시간이 들어 돌리지 않는다
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install uv
+      - run: uv venv --python 3.12 env
+      - run: uv pip install --python env -r requirements.txt scikit-image
+      - name: 묶기와 전달
+        run: env/bin/python -B tests/test_tool.py && env/bin/python -B tests/test_deliver.py
+      - name: 모델 받기
+        run: env/bin/python -B setup.py
+      - name: 폴더 열기부터 복사까지
+        run: env/bin/python -B tests/smoke.py

@@ -1,0 +1,16 @@
+# 얼굴 조각·특징값·이름·접속 열쇠와 사진은 절대 올리지 않는다
+work/
+*_인물별*/
+*.db
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.JPG
+*.csv
+# 용량이 큰 모델과 이 컴퓨터에 설치한 것
+models/
+env/
+__pycache__/
+._*
+.DS_Store
