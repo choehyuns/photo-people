@@ -139,6 +139,25 @@ def lookalikes(c, first=(), limit=60, low=.50):
     return sorted(out, key=lambda x: (x[1] in first or x[2] in first, x[0]), reverse=True)[:limit]
 
 
+def near(c, pids, person):
+    """받을 사람(또는 폴더)을 골랐을 때 먼저 보여 줄 묶음.
+    close: 고른 사람과 닮았고 함께 나온 사진이 거의 없는 묶음(옆모습 등으로 나뉜 같은 사람일 수 있다).
+    along: 폴더일 때만, 적은 인원이 찍힌 사진에 함께 자주 나온 묶음(가족·일행일 수 있다)."""
+    C = centers(c); P = [p for p in C if p not in pids]; T = [p for p in pids if p in C]
+    if not P or not T: return dict(close=[], along=[])
+    no = {tuple(r) for r in c.execute("select a,b from diff")}; u = lambda p: C[p][0] / (np.linalg.norm(C[p][0]) + 1e-9); S = np.stack([u(p) for p in P]) @ np.stack([u(p) for p in T]).T; close = []
+    for i, p in enumerate(P):
+        ok = [float(S[i, j]) for j, t in enumerate(T) if S[i, j] >= .40 and (min(p, t), max(p, t)) not in no and len(C[p][2] & C[t][2]) <= .05 * min(len(C[p][2]), len(C[t][2]))]
+        if ok: close.append((max(ok), p))
+    close = [p for _, p in sorted(close, reverse=True)[:24]]; along = []
+    if not person:
+        n = {}
+        for x in C.values():
+            for k in x[2]: n[k] = n.get(k, 0) + 1
+        here = set().union(*(C[t][2] for t in T)); W = {p: sum(1 / n[k] for k in C[p][2] & here) for p in P if p not in close}; along = [p for p in sorted(W, key=W.get, reverse=True)[:24] if W[p] >= .5]
+    return dict(close=close, along=along)
+
+
 def reset(c, idx):
     """이름·묶음·폴더·답변을 지우고 새로 묶는다. 찾아 둔 얼굴은 그대로 쓴다. 백업은 부르는 쪽에서 한다."""
     with LOCK:

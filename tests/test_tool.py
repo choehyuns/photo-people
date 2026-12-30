@@ -32,5 +32,14 @@ server.CACHE.clear(); server.CACHE["edit"] = 1; server.JOB["on"] = True; assert 
 for s in (dict(do="name", pid=99999, name="x"), dict(do="move", faces=[10**9]), dict(do="remove", faces=[]), dict(do="?")):
     try: assert server.act(s).get("error"), s
     except KeyError: pass
+# 받을 사람을 먼저 고르고 담기: 한 사람의 묶음을 둘로 갈라 놓으면 추천 맨 앞에 나와야 한다
+P = [r["id"] for r in server.state()["persons"] if not r["name"]]; a = P[0]; half = [r["id"] for r in server.facts("a.pid=?", (a,))][::2]; b = server.act(dict(do="move", faces=half))["pid"]
+for f in half: c.execute("delete from nope where face=?", (f,))
+assert server.get(f"near/p/{a}", {})["close"][0] == b, "갈라진 같은 사람이 맨 앞에 없음"
+server.act(dict(do="folder", name="일행", pids=[a])); r = c.execute("select id from rcpt where name='일행'").fetchone()[0]; N = server.get(f"near/r/{r}", {}); assert N["close"][0] == b and N["along"] and a not in N["along"]
+assert "폴더" in server.act(dict(do="name", pid=b, name="일행"))["msg"] and json.loads(c.execute("select pids from rcpt where id=?", (r,)).fetchone()[0]) == sorted([a, b]) and not c.execute("select name from person where id=?", (b,)).fetchone()[0], "폴더 이름을 적으면 폴더에 담겨야 한다"
+server.act(dict(do="undo")); assert json.loads(c.execute("select pids from rcpt where id=?", (r,)).fetchone()[0]) == [a]
+c.execute("update person set name='일행' where id=?", (b,)); assert not server.act(dict(do="intofolder", pid=b)).get("error"); assert not server.act(dict(do="unfold", id=r, pid=b)).get("error") and server.act(dict(do="unfold", id=r, pid=b)).get("error")
+assert sum(len(v) for v in server.get("places", {})["places"].values()) >= fake.PEOPLE
 print("통과: 동작", len(steps), "가지, 되돌리기, 다시 묶어도 사람이 정한 것 유지, 자동 중복 0")
 shutil.rmtree(ROOT)

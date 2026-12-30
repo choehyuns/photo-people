@@ -105,6 +105,11 @@ def act(b):
     if a == "name":
         n = " ".join(str(b.get("name", "")).split())[:40]; r = C.execute("select * from person where id=?", (pid,)).fetchone()
         if n == r["name"]: return {}
+        f = n and C.execute("select * from rcpt where name=?", (n,)).fetchone()
+        if f and not C.execute("select 1 from person where name=? and id<>?", (n, pid)).fetchone():   # 폴더 이름을 적었으면 이름이 아니라 폴더에 담는다
+            q = set(json.loads(f["pids"]))
+            with Edit(f"'{n}' 폴더에 1명 담기") as e: e.put("person", pid, "", r["hidden"]); e.put("rcpt", f["id"], f["name"], json.dumps(sorted(q | {pid})), f["mode"])
+            return dict(msg=f"'{n}' 폴더에 담았습니다")
         with Edit(f"이름 '{n}'"  if n else "이름 지우기") as e: e.put("person", pid, n, r["hidden"])
         same = n and C.execute("select id from person where name=? and id<>?", (n, pid)).fetchone()
         return dict(same=same[0], together=together(pid, same[0])) if same else {}
@@ -174,6 +179,16 @@ def act(b):
         return {}
     if a == "copy": return send(str(b.get("token")))
     if a == "copystop": OUT["stop"] = True; return {}
+    if a == "unfold":
+        r = C.execute("select * from rcpt where id=?", (int(b["id"]),)).fetchone(); q = set(json.loads(r["pids"])) if r else set()
+        if pid not in q: return dict(error="그 폴더에 담긴 사람이 아닙니다")
+        with Edit(f"'{r['name']}' 폴더에서 빼기") as e: e.put("rcpt", r["id"], r["name"], json.dumps(sorted(q - {pid})), r["mode"])
+        return dict(msg=f"'{r['name']}' 폴더에서 뺐습니다")
+    if a == "intofolder":   # 폴더와 이름이 같은데 폴더에 없는 사람을 그 폴더로 옮긴다
+        r = C.execute("select * from person where id=?", (pid,)).fetchone(); f = C.execute("select * from rcpt where name=?", (r["name"],)).fetchone()
+        if not f: return dict(error="같은 이름의 폴더가 없습니다")
+        with Edit(f"'{f['name']}' 폴더에 1명 담기") as e: e.put("person", pid, "", r["hidden"]); e.put("rcpt", f["id"], f["name"], json.dumps(sorted(set(json.loads(f["pids"])) | {pid})), f["mode"])
+        return dict(msg=f"'{f['name']}' 폴더에 담았습니다")
     if a == "rcptdel":
         with Edit("받을 사람 지우기") as e: e.cut("rcpt", int(b["id"]))
         return {}
@@ -238,7 +253,7 @@ def state():
     for r in C.execute("select * from rcpt order by id"):
         q = json.loads(r["pids"]); m = C.execute(f"select count(distinct f.photo) from asg a join face f on f.id=a.face where a.pid in ({','.join('?' * len(q))})", q).fetchone()[0]; R.append(dict(id=r["id"], name=r["name"], pids=q, photos=m, mode=r["mode"]))
     live = [k for k in IDX if not IDX[k].get("gone")]; done = dict(tuple(r) for r in C.execute("select id,n from photo"))
-    return dict(projects=L, cur=dict(id=P.id, name=P.name, src=str(P.src)), broken=sum(v < 0 for v in done.values()), persons=sorted(W, key=lambda p: (not p["name"], -p["photos"], p["id"])), n=st, rcpt=R, saved=last and last["ts"][11:], undo=u and u["label"], seen=sum(k in done for k in live), all=len(live))
+    return dict(projects=L, cur=dict(id=P.id, name=P.name, src=str(P.src)), broken=sum(v < 0 for v in done.values()), places=len({IDX[k]["folder"] for k in live}), persons=sorted(W, key=lambda p: (not p["name"], -p["photos"], p["id"])), n=st, rcpt=R, saved=last and last["ts"][11:], undo=u and u["label"], seen=sum(k in done for k in live), all=len(live))
 
 
 def facts(sql, args=()): return [dict(id=r["id"], photo=r["photo"], box=[r["x"], r["y"], r["w"], r["h"]], st=r["st"], sugg=r["sugg"], score=r["score"], big=round(r["big"], 3), shot=IDX[r["photo"]]["shot"], folder=IDX[r["photo"]]["folder"], name=pathlib.PurePath(IDX[r["photo"]]["path"]).name) for r in C.execute("select f.id,f.photo,f.x,f.y,f.w,f.h,f.big,a.st,a.sugg,a.score from asg a join face f on f.id=a.face where " + sql, args)]
@@ -267,6 +282,14 @@ def get(path, q):
             return dict(CACHE["s"], rev=REV[0], job=JOB, out=OUT, now=time.time(), page=PAGE)
         if not P: return None
         if kind == "person": return dict(faces=sorted(facts("a.pid=?", (int(k),)), key=lambda f: IDX[f["photo"]]["t"]))
+        if kind == "near":
+            t, _, i = k.partition("/"); r = C.execute("select pids from rcpt where id=?", (int(i),)).fetchone() if t == "r" else None
+            return group.near(C, [int(i)] if t == "p" else json.loads(r[0]) if r else [], t == "p")
+        if kind == "places":   # 사진 폴더별로 누가 몇 장 나왔는지
+            out = {}
+            for p, f in C.execute("select distinct a.pid,f.photo from asg a join face f on f.id=a.face where a.pid is not null"):
+                d = out.setdefault(IDX[f]["folder"], {}); d[p] = d.get(p, 0) + 1
+            return dict(places=out)
         if kind == "check": return dict(faces=facts("a.st='check' and a.sugg in " + MINE + " order by a.score desc limit 200"))
         if kind == "lost": return dict(faces=facts("(a.st='out' or a.st='check' and a.sugg is null) order by a.st, f.px desc limit 600"))
         if kind == "plan": return deliver.plan(P, C, IDX)
