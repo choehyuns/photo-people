@@ -32,7 +32,7 @@ def tiles(H, W):
 def detect(im):
     """큰 얼굴은 줄인 사진에서, 단체 사진의 작은 얼굴은 원본 크기 조각에서 찾아 합친다."""
     H, W = im.shape[:2]; R = []
-    if not hasattr(local, "yn"): local.yn = cv2.FaceDetectorYN.create(str(HERE / "models/yunet.onnx"), "", (320, 320), .6, .3, 5000)
+    if not hasattr(local, "yn"): local.yn = cv2.FaceDetectorYN.create("onnx", np.fromfile(HERE / "models/yunet.onnx", np.uint8), np.zeros(0, np.uint8), (320, 320), .6, .3, 5000)   # 윈도우의 OpenCV 는 한글 경로를 못 열어 내용을 넘긴다
     for x0, y0, w0, h0, k in tiles(H, W):
         a = im[y0:y0 + h0, x0:x0 + w0]; a = a if k == 1 else cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         local.yn.setInputSize((a.shape[1], a.shape[0])); r = local.yn.detect(np.ascontiguousarray(a))[1]
