@@ -1,11 +1,14 @@
 """사진 묶음(프로젝트)과 저장소. 원본 폴더는 읽기만 한다. 기록은 프로젝트마다 work/<번호>/ 안에 따로 둔다."""
-import datetime, hashlib, json, os, pathlib, re, sqlite3, subprocess, tempfile, threading, unicodedata
+import datetime, hashlib, io, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile, threading, unicodedata
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = HERE / "work"
 KINDS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff"}
 nfc = lambda s: unicodedata.normalize("NFC", s)
 LOCK = threading.RLock()
+MAC, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
+for _s in (sys.stdout, sys.stderr):   # 윈도우 명령 창에서도 한글이 깨지지 않게 한다
+    if hasattr(_s, "reconfigure"): _s.reconfigure(encoding="utf8", errors="replace")
 
 SCHEMA = """
 create table if not exists photo(id text primary key, n integer);
@@ -53,7 +56,7 @@ class Project:
             ds[:] = sorted(x for x in ds if not x.startswith(".") and not x.endswith((".photoslibrary", ".app")) and pathlib.Path(d, x) != self.dest and not nfc(x).startswith(nfc(self.dest.name)))
             for n in sorted(fs):
                 if n.startswith(".") or os.path.splitext(n)[1].lower() not in KINDS: continue
-                p = os.path.relpath(os.path.join(d, n), self.src); k = had.get(nfc(p))
+                p = pathlib.Path(os.path.relpath(os.path.join(d, n), self.src)).as_posix(); k = had.get(nfc(p))
                 if k is None: k = "f" + hashlib.sha1(nfc(p).encode()).hexdigest()[:14]; new.append((k, p))
                 seen.add(k)
         for i, (k, p) in enumerate(new):
@@ -68,13 +71,13 @@ class Project:
 def facts(full, rel):
     """찍은 시각과 카메라. 기록이 없는 사진은 파일 시각을 쓰고 표시해 둔다."""
     from PIL import Image
-    t = cam = None; w = h = 0
+    heif(); t = cam = None; w = h = 0
     try:
         with Image.open(full) as im:
             e = im.getexif(); x = e.get_ifd(0x8769); cam = str(e.get(272) or ""); w, h = im.size; w, h = (h, w) if e.get(274) in (5, 6, 7, 8) else (w, h); s = x.get(36867) or e.get(306)
             if s: t = datetime.datetime.strptime(str(s)[:19], "%Y:%m:%d %H:%M:%S").timestamp() + float("0." + (re.sub(r"\D", "", str(x.get(37521) or "")) or "0"))
     except Exception:
-        if full.suffix.lower() in (".heic", ".heif"):   # PIL 이 못 여는 아이폰 사진은 맥의 sips 로 읽는다
+        if MAC and full.suffix.lower() in (".heic", ".heif"):   # PIL 이 못 여는 아이폰 사진은 맥의 sips 로 읽는다
             o = subprocess.run(["sips", "-g", "creation", "-g", "model", "-g", "pixelWidth", "-g", "pixelHeight", str(full)], capture_output=True, text=True).stdout; g = dict(re.findall(r"^\s+(\w+): (.+)$", o, re.M)); cam = g.get("model", ""); cam = "" if cam == "<nil>" else cam
             try: w, h = int(g.get("pixelWidth", 0)), int(g.get("pixelHeight", 0)); t = datetime.datetime.strptime(g.get("creation", ""), "%Y:%m:%d %H:%M:%S").timestamp()
             except ValueError: pass
@@ -98,11 +101,32 @@ def add_project(src, name=None, pick=None, dest=None):
     save_json(d / "project.json", dict(name=nm, src=str(src), dest=str(dest or src.parent / f"{nfc(src.name)}_인물별"), **({"pick": str(pick)} if pick else {}))); return Project(d)
 
 
+def heif():
+    """윈도우에서 아이폰 사진(HEIC)을 PIL 로 열 수 있게 한다. 맥은 내장 sips 를 쓴다."""
+    if not MAC:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+
+
 def image_bytes(path):
-    """OpenCV 가 읽을 수 있는 내용. HEIC 는 맥의 sips 로 잠깐 JPEG 으로 바꾼다(원본은 그대로)."""
+    """OpenCV 가 읽을 수 있는 내용. HEIC 는 잠깐 JPEG 으로 바꾼다(원본은 그대로)."""
     path = pathlib.Path(path)
     if path.suffix.lower() not in (".heic", ".heif"): return path.read_bytes()
+    if not MAC:
+        from PIL import Image, ImageOps
+        heif(); o = io.BytesIO()
+        with Image.open(path) as im: ImageOps.exif_transpose(im).convert("RGB").save(o, "JPEG", quality=95)
+        return o.getvalue()
     with tempfile.TemporaryDirectory() as d:
         o = os.path.join(d, "a.jpg"); r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "95", str(path), "--out", o], capture_output=True)
         if r.returncode or not os.path.exists(o): raise ValueError("열 수 없는 사진")
         return pathlib.Path(o).read_bytes()
+
+
+def space(folder):
+    """남은 공간과, 파일 하나가 차지하는 최소 단위(바이트)."""
+    free = shutil.disk_usage(folder).free
+    if not WINDOWS: return free, os.statvfs(folder).f_frsize
+    import ctypes
+    a, b, x, y = (ctypes.c_ulong() for _ in range(4)); root = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
+    return free, (a.value * b.value if ctypes.windll.kernel32.GetDiskFreeSpaceW(ctypes.c_wchar_p(root), *map(ctypes.byref, (a, b, x, y))) else 0) or 4096

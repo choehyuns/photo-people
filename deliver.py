@@ -1,9 +1,9 @@
 """받을 사람별 전달 목록·용량 계산, 복사, 원본 대조. 원본은 읽기만 하고, 이미 있는 파일은 덮어쓰지 않는다."""
-import collections, csv, fcntl, hashlib, json, os, re, time
+import collections, csv, hashlib, json, os, re, time
 
 import numpy as np
 
-from common import nfc
+from common import MAC, nfc, space
 
 SPARE = 2 * 10**9   # 복사 뒤에도 남겨 둘 공간
 BIG, BG_SIZE, BG_REL = .10, .06, .45   # 크게 나옴: 얼굴 높이가 사진 짧은 변의 10% 이상 / 배경: 6% 미만이면서 가장 큰 얼굴의 45% 미만
@@ -89,20 +89,22 @@ def names(idx, L):
 
 def plan(P, c, idx):
     """폴더별 장수·용량 표와, 화면에서 확정한 것과 같은 목록인지 확인할 표시(token)."""
-    s = os.statvfs(P.dest.parent); unit = s.f_frsize; F, used = [], set()
+    free, unit = space(P.dest.parent); F, used = [], set()
     for r in c.execute("select * from rcpt order by id").fetchall():
         pids = [p for p in json.loads(r["pids"]) if c.execute("select 1 from person where id=?", (p,)).fetchone()]; L, x = choose(P, c, idx, pids, r["mode"])
         F.append(dict(id=r["id"], name=r["name"], dir=safe(r["name"], used), people=len(pids), mode=r["mode"], photos=L, names=names(idx, L), counts=x.get("counts", {}), bg=x.get("bg", 0), bg_in=[k for k in L if k in x["small"]] if L else [], bytes=sum(size(P, idx, k) for k in L), disk=sum(-(-size(P, idx, k) // unit) * unit for k in L)))
     U = {k for f in F for k in f["photos"]}; disk = sum(f["disk"] for f in F)
-    return dict(folders=F, copies=sum(len(f["photos"]) for f in F), unique=len(U), bytes=sum(f["bytes"] for f in F), disk=disk, free=s.f_bavail * unit, fits=s.f_bavail * unit > disk + SPARE,
+    return dict(folders=F, copies=sum(len(f["photos"]) for f in F), unique=len(U), bytes=sum(f["bytes"] for f in F), disk=disk, free=free, fits=free > disk + SPARE,
                 dest=target(P.dest).name, token=hashlib.sha256(json.dumps([[f["dir"], f["photos"]] for f in F], ensure_ascii=False).encode()).hexdigest()[:24])
 
 
 def digest(path):
-    """캐시가 아니라 디스크에서 다시 읽어 확인값을 구한다."""
+    """복사본을 다시 읽어 확인값을 구한다. 맥에서는 캐시를 거치지 않고 디스크에서 읽는다."""
     h = hashlib.sha256()
     with open(path, "rb", buffering=0) as f:
-        fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
+        if MAC:
+            import fcntl
+            fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
         while b := f.read(1 << 20): h.update(b)
     return h.hexdigest()
 

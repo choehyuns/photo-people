@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from common import HERE, LOCK, image_bytes
+from common import HERE, LOCK, MAC, image_bytes
 
 cv2.setNumThreads(1)
 TEMPLATE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
@@ -16,8 +16,8 @@ TILE, LAP, BATCH, local, _s = 1536, 320, 16, threading.local(), {}
 
 def session(name):
     if name not in _s:
-        o = ort.SessionOptions(); o.log_severity_level = 3; o.intra_op_num_threads = 4
-        _s[name] = ort.InferenceSession(str(HERE / "models" / name), o, providers=(["CoreMLExecutionProvider"] if "glint" in name else []) + ["CPUExecutionProvider"])
+        o = ort.SessionOptions(); o.log_severity_level = 3; o.intra_op_num_threads = 4 if MAC else max(2, (os.cpu_count() or 4) - 2)
+        _s[name] = ort.InferenceSession(str(HERE / "models" / name), o, providers=(["CoreMLExecutionProvider"] if MAC and "glint" in name else []) + ["CPUExecutionProvider"])
     return _s[name]
 
 
@@ -111,9 +111,9 @@ def embed(A, sface=False):
 
 def watch():
     """화면 프로그램이 꺼지면 얼굴 찾는 프로세스도 스스로 꺼진다."""
-    me = os.getppid()
+    me = multiprocessing.parent_process()
     def look_up():
-        while os.getppid() == me: time.sleep(2)
+        while me.is_alive(): time.sleep(2)
         os._exit(0)
     threading.Thread(target=look_up, daemon=True).start()
 
@@ -123,7 +123,7 @@ def analyze(c, src, idx, ids, both=True, on=lambda d, n: None, stop=lambda: Fals
     have = {r[0] for r in c.execute("select id from photo")}; todo = [k for k in ids if k not in have]; n = len(ids); on(n - len(todo), n)
     if not todo: return
     # OpenCV 5 의 얼굴 찾기는 스레드로 나누면 빨라지지 않아 프로세스를 나눈다
-    with ProcessPoolExecutor(6, multiprocessing.get_context("spawn"), initializer=watch) as ex:
+    with ProcessPoolExecutor(max(1, min(6, (os.cpu_count() or 4) - 2)), multiprocessing.get_context("spawn"), initializer=watch) as ex:
         jobs, ahead = {}, 0
         for i in range(0, len(todo), 12):
             if stop(): ex.shutdown(cancel_futures=True); return

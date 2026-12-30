@@ -1,11 +1,11 @@
 """사진을 인물별로 나누는 화면. 이 컴퓨터 안(127.0.0.1)에서만 열리고, 주소에 든 열쇠가 있어야 한다. 원본은 읽기만 한다.
-실행: ~/PhotoSort/env/bin/python -B server.py"""
+실행: python -B server.py [--open] [포트]. --open 은 브라우저까지 연다"""
 import sys; sys.dont_write_bytecode = True
-import hashlib, json, pathlib, subprocess, secrets, sqlite3, threading, time, traceback, urllib.parse
+import hashlib, json, pathlib, subprocess, secrets, socketserver, sqlite3, threading, time, traceback, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import deliver, group
-from common import HERE, LOCK, WORK, add_project, projects
+from common import HERE, LOCK, MAC, WINDOWS, WORK, add_project, projects
 
 KEYS = dict(asg=("face",), person=("id",), nope=("face", "pid"), diff=("a", "b"), rcpt=("id",))
 C, IDX, P = None, {}, None   # 지금 열린 프로젝트의 저장소, 사진 목록, 프로젝트
@@ -39,7 +39,10 @@ def show(p):
 
 
 def ask_folder():
-    """맥의 폴더 고르기 창. 취소하면 빈 값."""
+    """폴더 고르기 창. 취소하면 빈 값."""
+    if not MAC:   # 창은 주 스레드가 필요해서 따로 띄운다
+        code = "import sys,tkinter as t;from tkinter import filedialog as f;sys.stdout.reconfigure(encoding='utf8');r=t.Tk();r.withdraw();r.attributes('-topmost',True);print(f.askdirectory(parent=r,title='인물별로 나눌 사진 폴더를 고르세요'))"
+        return subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, encoding="utf8").stdout.strip()
     r = subprocess.run(["osascript", "-e", 'tell current application to activate', "-e", 'POSIX path of (choose folder with prompt "인물별로 나눌 사진 폴더를 고르세요")'], capture_output=True, text=True); return r.stdout.strip()
 
 
@@ -301,17 +304,37 @@ class H(BaseHTTPRequestHandler):
         except Exception as e: traceback.print_exc(); self.reply(dict(error=str(e)))
 
 
+class Site(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = not WINDOWS   # 윈도우에서는 켜 두면 두 프로그램이 같은 포트를 잡는다
+    def server_bind(self):   # 기본 동작은 컴퓨터 이름을 찾느라 수십 초 멈출 수 있어 건너뛴다
+        socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = self.server_address[:2]
+
+
+def already_open():
+    """이미 켜져 있으면 그 주소."""
+    try:
+        url = (WORK / "url.txt").read_text().strip()
+        with urllib.request.urlopen(url + "state", timeout=3) as r: return url if r.status == 200 else ""
+    except (OSError, ValueError): return ""
+
+
 def main():
     global KEY
+    show_it = "--open" in sys.argv; ports = [int(x) for x in sys.argv[1:] if x.isdigit()]
+    if show_it and (url := already_open()): return webbrowser.open(url)
     WORK.mkdir(exist_ok=True); f = WORK / "key"
     if not f.exists(): f.write_text(secrets.token_hex(16))
     KEY = f.read_text().strip()
-    for port in range(int(sys.argv[1]) if len(sys.argv) > 1 else 8790, 8800):
-        try: s = ThreadingHTTPServer(("127.0.0.1", port), H); break
+    for port in range(ports[0] if ports else 8790, 8800):
+        try: s = Site(("127.0.0.1", port), H); break
         except OSError: continue
+    else: raise SystemExit("쓸 수 있는 포트가 없습니다. 다른 창에서 켜 둔 프로그램을 닫고 다시 해 주세요")
     L = projects(); last = (WORK / "last").read_text().strip() if (WORK / "last").exists() else ""
     if L: show(next((p for p in L if p.id == last), L[0]))
-    (WORK / "url.txt").write_text(f"http://127.0.0.1:{port}/{KEY}/"); print("화면 주소는 work/url.txt 에 있습니다", flush=True); s.serve_forever()
+    (WORK / "url.txt").write_text(f"http://127.0.0.1:{port}/{KEY}/"); print("화면 주소는 work/url.txt 에 있습니다", flush=True)
+    if show_it: threading.Timer(.5, webbrowser.open, [f"http://127.0.0.1:{port}/{KEY}/"]).start()
+    s.serve_forever()
 
 
 if __name__ == "__main__": main()

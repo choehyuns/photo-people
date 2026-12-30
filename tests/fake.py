@@ -9,7 +9,7 @@ PEOPLE, PHOTOS = 14, 160
 
 
 def project():
-    root = pathlib.Path(tempfile.mkdtemp(prefix="photo-people-test-")).resolve(); common.WORK = root / "work"; r = np.random.default_rng(7); src = root / "행사: 사진, 모음"
+    root = pathlib.Path(tempfile.mkdtemp(prefix="photo-people-test-")).resolve(); common.WORK = root / "work"; r = np.random.default_rng(7); src = root / ("행사 사진, 모음" if common.WINDOWS else "행사: 사진, 모음")   # 윈도우 폴더 이름에는 콜론을 못 쓴다
     for i in range(PHOTOS):
         f = src / ("첫날" if i % 2 else "둘째 날") / f"IMG_{i // 2:04}.jpg"; f.parent.mkdir(parents=True, exist_ok=True); e = Image.Exif(); e[272] = "Camera"; e.get_ifd(0x8769)[36867] = f"2026:01:01 {10 + i // 40:02}:{i % 40:02}:{0 if i % 4 else 1:02}"
         Image.fromarray(r.integers(0, 255, (60, 90, 3), np.uint8)).save(f, exif=e)

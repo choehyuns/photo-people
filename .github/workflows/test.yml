@@ -9,10 +9,16 @@ permissions:
   contents: read
 
 jobs:
-  mac:
+  smoke:
     if: ${{ !github.event.repository.private }}   # 비공개 저장소에서는 사용 시간이 들어 돌리지 않는다
-    runs-on: macos-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, python: env/bin/python }
+          - { os: windows-latest, python: 'env\Scripts\python.exe' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,9 +27,11 @@ jobs:
       - run: pip install uv
       - run: uv venv --python 3.12 env
       - run: uv pip install --python env -r requirements.txt scikit-image
-      - name: 묶기와 전달
-        run: env/bin/python -B tests/test_tool.py && env/bin/python -B tests/test_deliver.py
+      - name: 묶기와 저장
+        run: ${{ matrix.python }} -B tests/test_tool.py
+      - name: 전달
+        run: ${{ matrix.python }} -B tests/test_deliver.py
       - name: 모델 받기
-        run: env/bin/python -B setup.py
+        run: ${{ matrix.python }} -B setup.py
       - name: 폴더 열기부터 복사까지
-        run: env/bin/python -B tests/smoke.py
+        run: ${{ matrix.python }} -B tests/smoke.py
