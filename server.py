@@ -80,6 +80,25 @@ def together(a, b):
     return C.execute("select count(*) from (select f.photo from asg a join face f on f.id=a.face where a.pid=? intersect select f.photo from asg a join face f on f.id=a.face where a.pid=?)", (a, b)).fetchone()[0]
 
 
+def apart(a, b):
+    """다른 사람으로 볼 만큼 함께 나왔으면 그 사진 수, 아니면 0. 영상 화면이나 거울에 비친 같은 사람, 잘못 잡힌 얼굴이 있어 몇 장은 봐준다."""
+    n = together(a, b); few = min(C.execute("select count(distinct f.photo) from asg a join face f on f.id=a.face where a.pid=?", (x,)).fetchone()[0] for x in (a, b))
+    return n if n > max(1, few * .05) else 0
+
+
+def join(e, pid, others):
+    """others 의 얼굴·추천·폴더를 pid 로 옮기고 others 를 없앤다."""
+    for o in others:
+        A, O = (C.execute("select * from person where id=?", (x,)).fetchone() for x in (pid, o))
+        for r in C.execute("select * from asg where pid=?", (o,)).fetchall(): e.put("asg", r["face"], pid, r["st"], None, r["score"])
+        for r in C.execute("select * from asg where sugg=?", (o,)).fetchall(): e.put("asg", r["face"], None, r["st"], pid, r["score"])
+        for r in C.execute("select * from rcpt").fetchall():
+            q = json.loads(r["pids"])
+            if o in q: e.put("rcpt", r["id"], r["name"], json.dumps(sorted({pid if x == o else x for x in q})), r["mode"])
+        if not A["name"] and O["name"]: e.put("person", pid, O["name"], A["hidden"])
+        e.cut("person", o)
+
+
 MINE = "(select id from person where name<>'' union select j.value from rcpt, json_each(rcpt.pids) j)"   # 이름을 붙였거나 폴더에 담은 사람
 
 
@@ -105,33 +124,38 @@ def act(b):
     if a == "name":
         n = " ".join(str(b.get("name", "")).split())[:40]; r = C.execute("select * from person where id=?", (pid,)).fetchone()
         if n == r["name"]: return {}
-        f = n and C.execute("select * from rcpt where name=?", (n,)).fetchone()
-        if f and not C.execute("select 1 from person where name=? and id<>?", (n, pid)).fetchone():   # 폴더 이름을 적었으면 이름이 아니라 폴더에 담는다
-            q = set(json.loads(f["pids"]))
-            with Edit(f"'{n}' 폴더에 1명 담기") as e: e.put("person", pid, "", r["hidden"]); e.put("rcpt", f["id"], f["name"], json.dumps(sorted(q | {pid})), f["mode"])
+        same = n and C.execute("select id from person where name=? and id<>?", (n, pid)).fetchone(); f = n and C.execute("select * from rcpt where name=?", (n,)).fetchone()
+        if same:   # 이미 있는 이름은 같은 사람으로 보고 합친다. 함께 찍힌 사진이 많을 때만 화면에서 물어본다
+            if k := apart(same[0], pid): return dict(same=same[0], together=k)
+            with Edit(f"'{n}'에 합치기") as e: join(e, same[0], [pid])
+            return dict(pid=same[0], msg=f"'{n}'에 합쳤습니다. 다른 분이면 되돌리기를 누르세요")
+        if f:   # 폴더 이름을 적었으면 이름이 아니라 폴더에 담는다
+            with Edit(f"'{n}' 폴더에 1명 담기") as e: e.put("person", pid, "", r["hidden"]); e.put("rcpt", f["id"], f["name"], json.dumps(sorted(set(json.loads(f["pids"])) | {pid})), f["mode"])
             return dict(msg=f"'{n}' 폴더에 담았습니다")
-        with Edit(f"이름 '{n}'"  if n else "이름 지우기") as e: e.put("person", pid, n, r["hidden"])
-        same = n and C.execute("select id from person where name=? and id<>?", (n, pid)).fetchone()
-        return dict(same=same[0], together=together(pid, same[0])) if same else {}
+        with Edit(f"이름 '{n}'" if n else "이름 지우기") as e: e.put("person", pid, n, r["hidden"])
+        return {}
     if a == "hide":
         r = C.execute("select * from person where id=?", (pid,)).fetchone()
         with Edit("숨기기 바꿈") as e: e.put("person", pid, r["name"], int(not r["hidden"]))
         return {}
-    if a == "merge":
-        other = int(b["other"]); names = [name_of(pid), name_of(other)]
-        if other == pid: return dict(error="같은 묶음입니다")
-        n = together(pid, other)
+    if a == "merge":   # others(여러 묶음)를 pid 한 사람으로. 되돌리기 한 번으로 모두 풀린다
+        L = list(dict.fromkeys(int(x) for x in (b.get("others") or [b["other"]]) if int(x) != pid)); [name_of(x) for x in L]
+        if not L: return dict(error="같은 묶음입니다")
+        odd = {x: n for x in L if (n := apart(pid, x))}
+        if odd and not b.get("force"): return dict(together=sum(odd.values()), odd=list(odd))
+        with Edit(f"{len(L)}묶음 → {name_of(pid)} 합치기") as e: join(e, pid, L)
+        return dict(msg=f"{name_of(pid)}에 합쳤습니다")
+    if a == "unite":   # 같은 사람이 폴더에 여러 묶음으로 들어간 것을 한 사람으로
+        r = C.execute("select * from rcpt where id=?", (int(b["id"]),)).fetchone()
+        if not r: return dict(error="없는 폴더입니다")
+        L = [x for x in json.loads(r["pids"]) if C.execute("select 1 from person where id=?", (x,)).fetchone()]; L += [x[0] for x in C.execute("select id from person where name=?", (r["name"],)) if x[0] not in L]
+        if len(L) < 2: return dict(error="합칠 묶음이 하나뿐입니다")
+        size = dict(tuple(x) for x in C.execute("select pid,count(*) from asg group by pid")); L.sort(key=lambda x: (C.execute("select name from person where id=?", (x,)).fetchone()[0] == r["name"], size.get(x, 0)), reverse=True)
+        n = sum(apart(L[0], x) for x in L[1:])
         if n and not b.get("force"): return dict(together=n)
-        A, O = (C.execute("select * from person where id=?", (x,)).fetchone() for x in (pid, other))
-        with Edit(f"{names[1]} → {names[0]} 합치기") as e:
-            for r in C.execute("select * from asg where pid=?", (other,)).fetchall(): e.put("asg", r["face"], pid, r["st"], None, r["score"])
-            for r in C.execute("select * from asg where sugg=?", (other,)).fetchall(): e.put("asg", r["face"], None, r["st"], pid, r["score"])
-            for r in C.execute("select * from rcpt").fetchall():
-                q = json.loads(r["pids"])
-                if other in q: e.put("rcpt", r["id"], r["name"], json.dumps(sorted({pid if x == other else x for x in q})), r["mode"])
-            if not A["name"] and O["name"]: e.put("person", pid, O["name"], A["hidden"])
-            e.cut("person", other)
-        return dict(msg="합쳤습니다")
+        with Edit(f"'{r['name']}' 폴더를 한 사람으로 합치기") as e:
+            join(e, L[0], L[1:]); p = C.execute("select * from person where id=?", (L[0],)).fetchone(); e.put("person", L[0], r["name"], p["hidden"]); e.put("rcpt", r["id"], r["name"], json.dumps([L[0]]), r["mode"])
+        return dict(pid=L[0], msg=f"'{r['name']}' 한 사람으로 합쳤습니다")
     if a == "differ":
         x, y = sorted((pid, int(b["other"])))
         with Edit("다른 사람으로 표시") as e: e.put("diff", x, y)
@@ -180,9 +204,9 @@ def act(b):
     if a == "copy": return send(str(b.get("token")))
     if a == "copystop": OUT["stop"] = True; return {}
     if a == "unfold":
-        r = C.execute("select * from rcpt where id=?", (int(b["id"]),)).fetchone(); q = set(json.loads(r["pids"])) if r else set()
-        if pid not in q: return dict(error="그 폴더에 담긴 사람이 아닙니다")
-        with Edit(f"'{r['name']}' 폴더에서 빼기") as e: e.put("rcpt", r["id"], r["name"], json.dumps(sorted(q - {pid})), r["mode"])
+        r = C.execute("select * from rcpt where id=?", (int(b["id"]),)).fetchone(); q = set(json.loads(r["pids"])) if r else set(); L = q & {int(x) for x in b["pids"]}
+        if not L: return dict(error="그 폴더에 담긴 사람이 아닙니다")
+        with Edit(f"'{r['name']}' 폴더에서 {len(L)}명 빼기") as e: e.put("rcpt", r["id"], r["name"], json.dumps(sorted(q - L)), r["mode"])
         return dict(msg=f"'{r['name']}' 폴더에서 뺐습니다")
     if a == "intofolder":   # 폴더와 이름이 같은데 폴더에 없는 사람을 그 폴더로 옮긴다
         r = C.execute("select * from person where id=?", (pid,)).fetchone(); f = C.execute("select * from rcpt where name=?", (r["name"],)).fetchone()

@@ -39,7 +39,18 @@ assert server.get(f"near/p/{a}", {})["close"][0] == b, "갈라진 같은 사람�
 server.act(dict(do="folder", name="일행", pids=[a])); r = c.execute("select id from rcpt where name='일행'").fetchone()[0]; N = server.get(f"near/r/{r}", {}); assert N["close"][0] == b and N["along"] and a not in N["along"]
 assert "폴더" in server.act(dict(do="name", pid=b, name="일행"))["msg"] and json.loads(c.execute("select pids from rcpt where id=?", (r,)).fetchone()[0]) == sorted([a, b]) and not c.execute("select name from person where id=?", (b,)).fetchone()[0], "폴더 이름을 적으면 폴더에 담겨야 한다"
 server.act(dict(do="undo")); assert json.loads(c.execute("select pids from rcpt where id=?", (r,)).fetchone()[0]) == [a]
-c.execute("update person set name='일행' where id=?", (b,)); assert not server.act(dict(do="intofolder", pid=b)).get("error"); assert not server.act(dict(do="unfold", id=r, pid=b)).get("error") and server.act(dict(do="unfold", id=r, pid=b)).get("error")
+c.execute("update person set name='일행' where id=?", (b,)); assert not server.act(dict(do="intofolder", pid=b)).get("error"); assert not server.act(dict(do="unfold", id=r, pids=[b])).get("error") and server.act(dict(do="unfold", id=r, pids=[b])).get("error")
 assert sum(len(v) for v in server.get("places", {})["places"].values()) >= fake.PEOPLE
+# 여러 묶음으로 나뉜 한 사람: 같은 이름을 붙이면 폴더가 생기지 않고 합쳐진다. 함께 1장 나온 정도는 봐준다
+L = [r["id"] for r in server.state()["persons"] if not r["name"] and r["id"] not in (a, b)]; x = max(L, key=lambda p: len(server.facts("a.pid=?", (p,)))); F = [r["id"] for r in server.facts("a.pid=?", (x,))]
+y, z = (server.act(dict(do="move", faces=F[i::3]))["pid"] for i in (1, 2)); folders = c.execute("select count(*) from rcpt").fetchone()[0]; before = snap()
+q = c.execute("select f.photo from asg a join face f on f.id=a.face where a.pid=? limit 1", (x,)).fetchone()[0]; one = c.execute("select f.id from asg a join face f on f.id=a.face where a.pid=? limit 1", (y,)).fetchone()[0]; was = c.execute("select photo from face where id=?", (one,)).fetchone()[0]; c.execute("update face set photo=? where id=?", (q, one))
+server.act(dict(do="name", pid=x, name="주인공")); assert server.act(dict(do="name", pid=y, name="주인공"))["pid"] == x and c.execute("select count(*) from rcpt").fetchone()[0] == folders, "같은 이름은 합쳐져야 한다"
+server.act(dict(do="undo")); server.act(dict(do="undo")); assert snap() == before
+assert not server.act(dict(do="merge", pid=x, others=[y, z])).get("together") and len(server.facts("a.pid=?", (x,))) == len(F); server.act(dict(do="undo")); assert snap() == before, "한 번에 되돌아가야 한다"
+other = next(p for p in L if p != x and server.apart(x, p)); r = server.act(dict(do="merge", pid=x, others=[y, other])); assert r["odd"] == [other] and snap() == before, "함께 많이 나온 사람은 물어봐야 한다"
+server.act(dict(do="folder", name="주인공", pids=[y, z])); server.act(dict(do="folder", name="주인공", pids=[x])); u = server.act(dict(do="unite", id=c.execute("select id from rcpt where name='주인공'").fetchone()[0]))
+assert len(server.facts("a.pid=?", (u["pid"],))) == len(F) and c.execute("select name from person where id=?", (u["pid"],)).fetchone()[0] == "주인공" and json.loads(c.execute("select pids from rcpt where name='주인공'").fetchone()[0]) == [u["pid"]]
+c.execute("update face set photo=? where id=?", (was, one)); assert whole()
 print("통과: 동작", len(steps), "가지, 되돌리기, 다시 묶어도 사람이 정한 것 유지, 자동 중복 0")
 shutil.rmtree(ROOT)
