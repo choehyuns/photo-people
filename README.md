@@ -1,5 +1,11 @@
 # 🧑‍🤝‍🧑 photo-people
 
+> **English**
+>
+> Sorts event photos into a folder per person. It groups faces, you name the people you want, and each person gets a copy of the photos they appear in.
+>
+> Face analysis runs on your own computer and originals are only read and copied. Works on Apple Silicon Macs and 64-bit Windows 10/11. Please use it only to share photos with the people in them, not to identify strangers. The app and the docs below are in Korean.
+
 행사 사진 수천 장에서 **사람마다 자기 나온 사진만 골라 폴더로 나눠 주는 도구**입니다. 아이폰 사진 앱의 '사람들'처럼 얼굴 묶음에 이름을 붙이면 됩니다. 결혼식, 돌잔치, 학교 행사, 여행 사진에 두루 씁니다.
 
 ```text
